@@ -2,6 +2,8 @@ package com.monitorelectrico.app
 
 import android.app.AlertDialog
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -17,6 +19,7 @@ import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.card.MaterialCardView
 import com.monitorelectrico.app.network.MonitorApi
+import com.monitorelectrico.app.network.AlmacenEstadoLocal
 import com.monitorelectrico.app.network.CircuitoCatalogo
 import com.monitorelectrico.app.network.EstadoCircuito
 import com.monitorelectrico.app.settings.CircuitoSeleccionado
@@ -28,7 +31,10 @@ class MainActivity : AppCompatActivity() {
     private val apiUrl = "http://209.38.244.140:25574"
     private lateinit var api: MonitorApi
     private lateinit var preferencias: PreferenciasAlertas
+    private lateinit var almacenLocal: AlmacenEstadoLocal
     private lateinit var preferenciasTema: PreferenciasTema
+    private lateinit var actualizador: ActualizadorApp
+    private var comprobacionActualizacionIniciada = false
 
     private lateinit var raiz: View
     private lateinit var toolbar: Toolbar
@@ -40,6 +46,15 @@ class MainActivity : AppCompatActivity() {
     private var pantallaActual = PANTALLA_INICIO
     private var filtroCircuitos = ""
     private var consultandoEstados = false
+    private val manejadorActualizacion = Handler(Looper.getMainLooper())
+    private val tareaActualizacion = object : Runnable {
+        override fun run() {
+            if (::preferencias.isInitialized && catalogoCargado) {
+                consultarEstadosSeleccionados()
+            }
+            manejadorActualizacion.postDelayed(this, 60_000L)
+        }
+    }
     private var catalogoCargado = false
 
     private val azul by lazy { color(R.color.brand_primary) }
@@ -79,6 +94,9 @@ class MainActivity : AppCompatActivity() {
 
         preferencias = PreferenciasAlertas(this)
         api = MonitorApi(apiUrl)
+        almacenLocal = AlmacenEstadoLocal(this)
+        cargarEstadosLocales()
+        actualizador = ActualizadorApp(this)
 
         configurarVentanas()
         configurarBarraSuperior()
@@ -829,18 +847,23 @@ class MainActivity : AppCompatActivity() {
 
     private fun mostrarHistorial() {
         val columna = prepararContenido()
-
-        titulo(
-            columna,
-            "Historial",
-            "Registro de eventos y cambios de estado."
-        )
-
-        tarjetaMensaje(
-            columna,
-            "Historial en preparación",
-            "Esta pantalla queda preparada para mostrar los eventos históricos cuando exista un endpoint de historial disponible en la API. No se mostrarán registros inventados."
-        )
+        titulo(columna, "Historial", "Registro local de las predicciones recibidas.")
+        val registros = almacenLocal.obtenerHistorial()
+        tarjetaMensaje(columna, "Importante", "Este historial conserva cambios de predicción recibidos. No confirma apagones ni regresos reales.")
+        if (registros.isEmpty()) {
+            tarjetaMensaje(columna, "Todavía no hay registros", "Los cambios aparecerán aquí cuando la aplicación reciba información.")
+            return
+        }
+        tarjetaMensaje(columna, "Registros guardados: ${registros.size}", "Historial local. Se conservan hasta 200 cambios.")
+        registros.forEach { registro ->
+            val fecha = java.text.SimpleDateFormat("dd/MM/yyyy · hh:mm a", java.util.Locale.getDefault()).format(java.util.Date(registro.fechaRegistro))
+            val estadoTexto = when (registro.estado) {
+                "SIN_CORRIENTE" -> "SIN CORRIENTE"
+                "CON_CORRIENTE" -> "CON CORRIENTE"
+                else -> registro.estado
+            }
+            tarjetaMensaje(columna, "${registro.circuito} · $fecha", "$estadoTexto\nRegreso estimado: ${registro.regresoEstimado}\nPróximo corte: ${registro.proximoCorte}")
+        }
     }
 
     private fun mostrarAjustes() {
@@ -933,6 +956,8 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun cargarEstadosLocales() { preferencias.obtenerCircuitosSeleccionados().forEach { seleccionado -> almacenLocal.cargar(seleccionado.nombre)?.let { estados[seleccionado.nombre] = it } } }
+
     private fun consultarEstadosSeleccionados() {
         if (consultandoEstados) return
 
@@ -969,8 +994,9 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (estado != null) {
                     estados[nombre] = estado
+                    almacenLocal.guardar(estado)
                 } else {
-                    estados.remove(nombre)
+                    almacenLocal.cargar(nombre)?.let { estados[nombre] = it }
                 }
 
                 // Una sola consulta activa a la vez para no saturar el servidor.
@@ -1100,16 +1126,45 @@ class MainActivity : AppCompatActivity() {
         return (valor * resources.displayMetrics.density).toInt()
     }
 
+    private fun mostrarDialogoActualizacion(actualizacion: Actualizacion) {
+        AlertDialog.Builder(this)
+            .setTitle("Nueva versión ${actualizacion.versionName}")
+            .setMessage("Hay una actualización disponible.\n\n${actualizacion.notas}\n\n¿Deseas descargarla e instalarla?")
+            .setNegativeButton("MÁS TARDE", null)
+            .setPositiveButton("ACTUALIZAR") { _, _ ->
+                actualizador.descargarEInstalar(actualizacion) { estado ->
+                    mostrarMensaje(estado)
+                }
+            }
+            .show()
+    }
+
     private fun mostrarMensaje(mensaje: String) {
         Toast.makeText(this, mensaje, Toast.LENGTH_LONG).show()
     }
 
     override fun onResume() {
         super.onResume()
+        manejadorActualizacion.removeCallbacks(tareaActualizacion)
+        manejadorActualizacion.postDelayed(tareaActualizacion, 60_000L)
 
+        if (::actualizador.isInitialized) {
+            actualizador.reanudarInstalacionPendiente()
+            if (!comprobacionActualizacionIniciada) {
+                comprobacionActualizacionIniciada = true
+                actualizador.comprobar { actualizacion ->
+                    mostrarDialogoActualizacion(actualizacion)
+                }
+            }
+        }
         if (::preferencias.isInitialized && catalogoCargado) {
             consultarEstadosSeleccionados()
         }
+    }
+
+    override fun onPause() {
+        manejadorActualizacion.removeCallbacks(tareaActualizacion)
+        super.onPause()
     }
 
     private class SimpleTextWatcher(
