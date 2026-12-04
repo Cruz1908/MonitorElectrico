@@ -1,0 +1,7 @@
+{
+  "versionCode": 3,
+  "versionName": "1.2",
+  "notes": "Mejoras de funcionamiento sin conexión, almacenamiento local e historial de predicciones. Actualizador integrado.",
+  "apkUrl": "https://github.com/Cruz1908/MonitorElectrico/releases/download/v1.2/app-release.apk",
+  "sha256": "cdc6dca510ad93cbb5806a1a9f2a1cda3e8aecefca7fdb5778a9ebd5e9847462"
+}
